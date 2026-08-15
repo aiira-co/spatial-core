@@ -78,6 +78,11 @@ class App implements MiddlewareInterface
         return $this;
     }
 
+    public function isProdMode(): bool
+    {
+        return $this->isProdMode;
+    }
+
     public function getRouteTable(): string
     {
         return $this->routeTableRenderer->render($this->routeTable);

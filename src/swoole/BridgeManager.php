@@ -70,12 +70,11 @@ class BridgeManager
             return $swooleResponse;
         }
 
-        // use prod to disable this docs
-        if( $swooleRequest->server['request_uri'] == '/api-docs'){
+        // /api-docs is a development aid; do not expose the route table in production.
+        if ($swooleRequest->server['request_uri'] == '/api-docs' && !$this->app->isProdMode()) {
             $swooleResponse->header("Content-Type", "text/html; charset=utf-8");
             $swooleResponse->write($this->app->getRouteTable());
             return $swooleResponse;
-
         }
 
         if( $swooleRequest->server['request_uri'] == '/health-check'){
