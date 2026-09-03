@@ -13,6 +13,7 @@ use Spatial\Core\Attributes\ApiModule;
 use Spatial\Core\Attributes\Injectable;
 use Spatial\Core\DI\InjectableScope;
 use Spatial\Core\DI\ScopedContainer;
+use Spatial\Core\Security\PermissionCatalogInterface;
 
 /**
  * Module Registrar
@@ -42,6 +43,12 @@ class ModuleRegistrar
      */
     private array $importModules = [];
 
+    /**
+     * Permission catalogue class for each module.
+     * @var array<string, class-string<PermissionCatalogInterface>>
+     */
+    private array $permissionCatalogs = [];
+
     public function __construct(
         private readonly Container $container
     ) {}
@@ -53,9 +60,26 @@ class ModuleRegistrar
      */
     public function registerModule(string $moduleName, ApiModule $moduleAttributes): void
     {
+        $this->registerPermissionCatalog($moduleName, $moduleAttributes->permissionCatalog);
         $this->registerImports($moduleName, $moduleAttributes->imports);
         $this->registerProviders($moduleName, $moduleAttributes->providers);
         $this->registerDeclarations($moduleName, $moduleAttributes->declarations);
+    }
+
+    private function registerPermissionCatalog(string $moduleName, ?string $catalogClass): void
+    {
+        if ($catalogClass === null) {
+            return;
+        }
+
+        if (!is_a($catalogClass, PermissionCatalogInterface::class, true)) {
+            throw new \RuntimeException(
+                "Permission catalogue '{$catalogClass}' for module '{$moduleName}' must implement "
+                . PermissionCatalogInterface::class
+            );
+        }
+
+        $this->permissionCatalogs[$moduleName] = $catalogClass;
     }
 
     /**
@@ -191,5 +215,13 @@ class ModuleRegistrar
     public function getAllProviders(): array
     {
         return $this->providers;
+    }
+
+    /**
+     * @return array<string, class-string<PermissionCatalogInterface>>
+     */
+    public function getPermissionCatalogs(): array
+    {
+        return $this->permissionCatalogs;
     }
 }

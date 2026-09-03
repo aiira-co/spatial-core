@@ -38,9 +38,7 @@ class ConfigurationLoader
             $appConfigs = Yaml::parseFile(
                 $configDir . 'packages' . DIRECTORY_SEPARATOR . 'framework.yaml'
             );
-            $appConfigs['enableProdMode'] = self::resolveEnableProdMode(
-                $appConfigs['enableProdMode'] ?? false
-            );
+            $appConfigs['enableProdMode'] = self::resolveEnableProdMode();
             $this->isProdMode = $appConfigs['enableProdMode'];
 
             // Load doctrine.yaml with env resolution
@@ -91,19 +89,20 @@ class ConfigurationLoader
     }
 
     /**
-     * Derive enableProdMode from APP_ENV when set.
+     * Derive enableProdMode exclusively from APP_ENV.
      *
-     * Rule: any APP_ENV other than "development" is production mode.
-     * When APP_ENV is unset/empty, the framework.yaml boolean is used as fallback.
+     * Only the normalized value "production" enables production mode. Every
+     * other value, including an unset or empty APP_ENV, is non-production.
+     *
+     * The unused argument is retained for backwards compatibility with code
+     * that called this public helper before APP_ENV became authoritative.
      */
-    public static function resolveEnableProdMode(mixed $yamlFallback): bool
+    public static function resolveEnableProdMode(mixed $yamlFallback = null): bool
     {
         $appEnv = getenv('APP_ENV');
-        if ($appEnv === false || trim((string) $appEnv) === '') {
-            return (bool) $yamlFallback;
-        }
 
-        return strtolower(trim((string) $appEnv)) !== 'development';
+        return $appEnv !== false
+            && strtolower(trim($appEnv)) === 'production';
     }
 
     /**

@@ -74,7 +74,6 @@ class Validator
         $propertyName = $property->getName();
         
         // Get the property value
-        $property->setAccessible(true);
         $value = $property->isInitialized($object) ? $property->getValue($object) : null;
 
         $this->validatePropertyAttributes($property, $value, $propertyName, $results);

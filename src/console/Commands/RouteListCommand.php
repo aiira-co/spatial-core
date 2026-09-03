@@ -6,6 +6,7 @@ namespace Spatial\Console\Commands;
 
 use Spatial\Console\AbstractCommand;
 use Spatial\Console\Application;
+use Spatial\Core\RouteCache;
 
 /**
  * Route List Command
@@ -34,12 +35,10 @@ class RouteListCommand extends AbstractCommand
 
         // Try to load cached routes
         $cacheDir = $this->getBasePath() . '/var/cache';
-        $cacheFile = $cacheDir . '/routes.cache.php';
+        $routeCache = new RouteCache($cacheDir, true);
+        $routes = $routeCache->getCached();
 
-        if (file_exists($cacheFile)) {
-            $cached = require $cacheFile;
-            $routes = $cached['routes'] ?? [];
-            
+        if ($routes !== null) {
             $this->output("\nRegistered Routes (from cache):");
             $this->output(str_repeat('=', 60));
             
@@ -71,7 +70,15 @@ class RouteListCommand extends AbstractCommand
                 $method = strtoupper($route['httpMethod'] ?? 'ALL');
                 $path = $route['route'] ?? '/';
                 $action = $route['action'] ?? '?';
-                $auth = !empty($route['authGuard']) ? '🔒' : '  ';
+                $authorization = $route['authorization'] ?? [];
+                $hasRequirements = ($authorization['requiredPermissions'] ?? []) !== []
+                    || ($authorization['anyPermissionGroups'] ?? []) !== []
+                    || ($authorization['requiredRoles'] ?? []) !== []
+                    || ($authorization['anyRoleGroups'] ?? []) !== []
+                    || ($authorization['policies'] ?? []) !== [];
+                $auth = ($authorization['allowAnonymous'] ?? false)
+                    ? '🌐'
+                    : (!empty($route['authGuard']) || $hasRequirements ? '🔒' : '  ');
 
                 $this->output(sprintf(
                     "  %s [%-6s] %-30s -> %s()",

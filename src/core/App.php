@@ -16,6 +16,7 @@ use Spatial\Common\Processor\MiddlewareProcessor;
 use Spatial\Core\Attributes\ApiModule;
 use Spatial\Core\DI\ScopedContainer;
 use Spatial\Core\Interfaces\ApplicationBuilderInterface;
+use Spatial\Core\Security\AuthorizationMetadataValidator;
 
 /**
  * Class App
@@ -29,6 +30,7 @@ class App implements MiddlewareInterface
     private ModuleRegistrar $moduleRegistrar;
     private RouteTableBuilder $routeTableBuilder;
     private RouteTableRenderer $routeTableRenderer;
+    private AuthorizationMetadataValidator $authorizationMetadataValidator;
 
     /**
      * Providers hold @Injectables for module declarations, keyed by module name.
@@ -54,6 +56,7 @@ class App implements MiddlewareInterface
         $this->configLoader = new ConfigurationLoader();
         $this->routeTableBuilder = new RouteTableBuilder();
         $this->routeTableRenderer = new RouteTableRenderer();
+        $this->authorizationMetadataValidator = new AuthorizationMetadataValidator();
 
         $configDir = getcwd() . DIRECTORY_SEPARATOR . 'config';
         $config = $this->configLoader->load($configDir);
@@ -158,6 +161,7 @@ class App implements MiddlewareInterface
             $cachedRoutes = $this->routeCache->getCached();
             if ($cachedRoutes !== null) {
                 $this->routeTable = $cachedRoutes;
+                $this->validateAuthorizationMetadata();
                 self::$providers = $this->moduleRegistrar->getAllProviders();
                 return;
             }
@@ -172,6 +176,7 @@ class App implements MiddlewareInterface
             }
 
             $this->routeTable = $this->routeTableBuilder->build($declarations);
+            $this->validateAuthorizationMetadata();
             $this->routeCache?->cache($this->routeTable);
 
             if ($this->showRouteTable) {
@@ -180,6 +185,14 @@ class App implements MiddlewareInterface
         }
 
         self::$providers = $this->moduleRegistrar->getAllProviders();
+    }
+
+    private function validateAuthorizationMetadata(): void
+    {
+        $this->authorizationMetadataValidator->validate(
+            $this->routeTable,
+            $this->moduleRegistrar->getPermissionCatalogs()
+        );
     }
 
     private function printRouteTable(): void

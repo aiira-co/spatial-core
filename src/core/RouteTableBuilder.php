@@ -18,10 +18,19 @@ use Spatial\Common\HttpAttributes\HttpHead;
 use Spatial\Common\HttpAttributes\HttpPatch;
 use Spatial\Common\HttpAttributes\HttpPost;
 use Spatial\Common\HttpAttributes\HttpPut;
+use Spatial\Core\Attributes\AllowAnonymous;
 use Spatial\Core\Attributes\ApiController;
 use Spatial\Core\Attributes\Area;
 use Spatial\Core\Attributes\Authorize;
+use Spatial\Core\Attributes\RequireAnyPermission;
+use Spatial\Core\Attributes\RequireAnyRole;
+use Spatial\Core\Attributes\RequirePermission;
+use Spatial\Core\Attributes\RequirePolicy;
+use Spatial\Core\Attributes\RequireRole;
 use Spatial\Core\Attributes\Route;
+use Spatial\Core\Security\AuthenticationGuardInterface;
+use Spatial\Core\Security\AuthorizationPolicyInterface;
+use Spatial\Router\Interfaces\IsAuthorizeInterface;
 
 /**
  * Route Table Builder
@@ -163,7 +172,8 @@ class RouteTableBuilder
             'module' => $moduleName,
             'authGuard' => $this->getAuthorizationAttribute(
                 $controllerReflection->getAttributes(Authorize::class)
-            )
+            ),
+            'authorization' => $this->getAuthorizationMetadata($controllerReflection)
         ];
 
         $this->registerAttributeRoutes($controllerReflection, $tokens);
@@ -249,6 +259,11 @@ class RouteTableBuilder
                 : $actionAuth;
         }
 
+        $authorization = $this->mergeAuthorizationMetadata(
+            $tokens['authorization'],
+            $this->getAuthorizationMetadata($action)
+        );
+
         // Create route entries for each HTTP verb
         if (count($tokens['httpVerb']) > 0) {
             foreach ($tokens['httpVerb'] as $http) {
@@ -266,6 +281,7 @@ class RouteTableBuilder
                     'action' => $tokens['action'],
                     'params' => $this->getActionParamsWithAttribute($action),
                     'authGuard' => $tokens['authGuard'],
+                    'authorization' => $authorization,
                     'module' => $tokens['module'],
                 ];
             }
@@ -283,6 +299,7 @@ class RouteTableBuilder
             'action' => $tokens['action'],
             'params' => $this->getActionParamsWithAttribute($action),
             'authGuard' => $tokens['authGuard'],
+            'authorization' => $authorization,
             'module' => $tokens['module'],
         ];
     }
@@ -310,10 +327,99 @@ class RouteTableBuilder
         $authGuards = [];
         foreach ($authorizationAttributes as $auth) {
             foreach ($auth->newInstance()->authGuards as $guard) {
+                if (
+                    !is_a($guard, AuthenticationGuardInterface::class, true)
+                    && !is_a($guard, IsAuthorizeInterface::class, true)
+                ) {
+                    $guardName = is_object($guard) ? $guard::class : $guard;
+                    throw new \RuntimeException(
+                        "Authentication guard '{$guardName}' must implement "
+                        . AuthenticationGuardInterface::class . ' or ' . IsAuthorizeInterface::class
+                    );
+                }
+
                 $authGuards[] = $guard;
             }
         }
         return $authGuards;
+    }
+
+    /**
+     * Compile declarative authorization attributes into serializable route metadata.
+     */
+    private function getAuthorizationMetadata(ReflectionClass|ReflectionMethod $reflection): array
+    {
+        $requiredPermissions = [];
+        foreach ($reflection->getAttributes(RequirePermission::class) as $attribute) {
+            $permission = $attribute->newInstance()->permission;
+            $requiredPermissions[$permission] = true;
+        }
+
+        $anyPermissionGroups = [];
+        foreach ($reflection->getAttributes(RequireAnyPermission::class) as $attribute) {
+            $anyPermissionGroups[] = $attribute->newInstance()->permissions;
+        }
+
+        $requiredRoles = [];
+        foreach ($reflection->getAttributes(RequireRole::class) as $attribute) {
+            $role = $attribute->newInstance()->role;
+            $requiredRoles[$role] = true;
+        }
+
+        $anyRoleGroups = [];
+        foreach ($reflection->getAttributes(RequireAnyRole::class) as $attribute) {
+            $anyRoleGroups[] = $attribute->newInstance()->roles;
+        }
+
+        $policies = [];
+        foreach ($reflection->getAttributes(RequirePolicy::class) as $attribute) {
+            $policy = $attribute->newInstance()->policy;
+
+            if (!is_a($policy, AuthorizationPolicyInterface::class, true)) {
+                throw new \RuntimeException(
+                    "Authorization policy '{$policy}' must implement " . AuthorizationPolicyInterface::class
+                );
+            }
+
+            $policies[$policy] = true;
+        }
+
+        return [
+            'allowAnonymous' => $reflection->getAttributes(AllowAnonymous::class) !== [],
+            'requiredPermissions' => array_keys($requiredPermissions),
+            'anyPermissionGroups' => $anyPermissionGroups,
+            'requiredRoles' => array_keys($requiredRoles),
+            'anyRoleGroups' => $anyRoleGroups,
+            'policies' => array_keys($policies),
+        ];
+    }
+
+    /**
+     * Controller and action requirements are cumulative. AllowAnonymous on either
+     * level intentionally bypasses the complete security chain for that route.
+     */
+    private function mergeAuthorizationMetadata(array $controller, array $action): array
+    {
+        return [
+            'allowAnonymous' => $controller['allowAnonymous'] || $action['allowAnonymous'],
+            'requiredPermissions' => array_values(array_unique(array_merge(
+                $controller['requiredPermissions'],
+                $action['requiredPermissions']
+            ))),
+            'anyPermissionGroups' => array_merge(
+                $controller['anyPermissionGroups'],
+                $action['anyPermissionGroups']
+            ),
+            'requiredRoles' => array_values(array_unique(array_merge(
+                $controller['requiredRoles'],
+                $action['requiredRoles']
+            ))),
+            'anyRoleGroups' => array_merge($controller['anyRoleGroups'], $action['anyRoleGroups']),
+            'policies' => array_values(array_unique(array_merge(
+                $controller['policies'],
+                $action['policies']
+            ))),
+        ];
     }
 
     /**

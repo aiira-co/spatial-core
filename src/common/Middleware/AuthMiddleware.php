@@ -10,6 +10,7 @@ use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Server\MiddlewareInterface;
 use Psr\Http\Server\RequestHandlerInterface;
+use Spatial\Core\Security\Principal;
 use Throwable;
 
 class AuthMiddleware implements MiddlewareInterface
@@ -52,8 +53,12 @@ class AuthMiddleware implements MiddlewareInterface
                 return $this->unauthorized('Authentication required');
             }
 
-            // Attach user to request for downstream middlewares/controllers
+            // Preserve the legacy attribute and expose the normalized identity.
             $request = $request->withAttribute('user', $user);
+            $principal = Principal::fromClaims(is_object($user) ? $user : (array) $user);
+            if ($principal !== null) {
+                $request = $request->withAttribute(Principal::REQUEST_ATTRIBUTE, $principal);
+            }
 
             return $handler->handle($request);
         } catch (Throwable $e) {

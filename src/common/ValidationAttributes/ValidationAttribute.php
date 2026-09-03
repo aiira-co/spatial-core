@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace Spatial\Common\ValidationAttributes;
 
-use Attribute;
-
 /**
  * Base class for all validation attributes.
  * 
@@ -13,7 +11,6 @@ use Attribute;
  * 
  * @package Spatial\Common\ValidationAttributes
  */
-#[Attribute(Attribute::TARGET_PROPERTY)]
 abstract class ValidationAttribute
 {
     /**

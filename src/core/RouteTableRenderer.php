@@ -150,7 +150,7 @@ class RouteTableRenderer
         $actionName = htmlspecialchars($action['action']);
         $route = htmlspecialchars($action['route']);
         $method = strtoupper(htmlspecialchars($action['httpMethod']));
-        $auth = htmlspecialchars(json_encode($action['authGuard'] ?? []));
+        $auth = htmlspecialchars(json_encode($this->describeAuthorization($action)));
 
         $params = '';
         if (!empty($action['params'])) {
@@ -172,6 +172,25 @@ class RouteTableRenderer
         }
 
         return "<tr><td>{$actionName}</td><td>{$route}</td><td>{$params}</td><td>{$method}</td><td>{$auth}</td></tr>";
+    }
+
+    /** @return array<string, mixed> */
+    private function describeAuthorization(array $action): array
+    {
+        $authorization = $action['authorization'] ?? [];
+
+        if (($authorization['allowAnonymous'] ?? false) === true) {
+            return ['access' => 'anonymous'];
+        }
+
+        return array_filter([
+            'guards' => $action['authGuard'] ?? [],
+            'permissions' => $authorization['requiredPermissions'] ?? [],
+            'anyPermission' => $authorization['anyPermissionGroups'] ?? [],
+            'roles' => $authorization['requiredRoles'] ?? [],
+            'anyRole' => $authorization['anyRoleGroups'] ?? [],
+            'policies' => $authorization['policies'] ?? [],
+        ], static fn(array $value): bool => $value !== []);
     }
 
     /**

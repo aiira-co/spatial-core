@@ -27,7 +27,13 @@ class ApiModule
          * @var array|null
          */
         public ?array $providers = null,
-        public ?array $bootstrap = null
+        public ?array $bootstrap = null,
+        /**
+         * Class implementing PermissionCatalogInterface for this module.
+         *
+         * @var class-string<\Spatial\Core\Security\PermissionCatalogInterface>|null
+         */
+        public ?string $permissionCatalog = null
     ) {
     }
 

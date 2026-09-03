@@ -112,7 +112,7 @@ class OtelProviderFactory
                         ServiceAttributes::SERVICE_NAME => $serviceName,
                         ServiceAttributes::SERVICE_VERSION => $serviceVersion,
                         // Add deployment environment if available
-                        'deployment.environment' => getenv('APP_ENV') ?: 'production',
+                        'deployment.environment' => getenv('APP_ENV') ?: 'development',
                     ])
                 )
             );

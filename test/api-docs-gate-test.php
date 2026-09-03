@@ -35,6 +35,12 @@ assertTrue(
     'APP_ENV=production forces prod mode (api-docs disabled)'
 );
 
+putenv('APP_ENV=staging');
+assertTrue(
+    ConfigurationLoader::resolveEnableProdMode(true) === false,
+    'only APP_ENV=production disables api-docs'
+);
+
 $bridge = file_get_contents(dirname(__DIR__) . '/src/swoole/BridgeManager.php');
 assertTrue(is_string($bridge), 'BridgeManager source is readable');
 assertTrue(

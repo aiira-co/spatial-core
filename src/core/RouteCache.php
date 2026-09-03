@@ -14,6 +14,9 @@ namespace Spatial\Core;
  */
 class RouteCache
 {
+    /** Bump whenever the serialized route metadata contract changes. */
+    private const CACHE_VERSION = 2;
+
     private string $cacheFile;
 
     /**
@@ -45,7 +48,11 @@ class RouteCache
         try {
             $cached = require $this->cacheFile;
             
-            if (!is_array($cached) || !isset($cached['routes'], $cached['timestamp'])) {
+            if (
+                !is_array($cached)
+                || !isset($cached['routes'], $cached['timestamp'], $cached['version'])
+                || $cached['version'] !== self::CACHE_VERSION
+            ) {
                 return null;
             }
 
@@ -79,6 +86,7 @@ class RouteCache
         $serializableRoutes = $this->makeSerializable($routeTable);
 
         $content = "<?php\n\n// Spatial Route Cache - Generated " . date('Y-m-d H:i:s') . "\n// Do not edit manually\n\nreturn " . var_export([
+            'version' => self::CACHE_VERSION,
             'timestamp' => time(),
             'routes' => $serializableRoutes
         ], true) . ";\n";

@@ -15,6 +15,10 @@ use ReflectionParameter;
 use Spatial\Common\Helper\Caster;
 use Spatial\Core\Attributes\Injectable;
 use Spatial\Core\Interfaces\RouteModuleInterface;
+use Spatial\Core\Security\AuthenticationGuardInterface;
+use Spatial\Core\Security\AuthorizationContext;
+use Spatial\Core\Security\AuthorizationPolicyInterface;
+use Spatial\Core\Security\Principal;
 use Spatial\Router\Interfaces\IsAuthorizeInterface;
 use Spatial\Router\Trait\SecurityTrait;
 class RouterModule implements RouteModuleInterface
@@ -87,12 +91,28 @@ class RouterModule implements RouteModuleInterface
 //        print_r($request->getUri()->getQuery());
 //        ActivatedRoute::setParams($request->getQueryParams());
 
-        //                check for authguard
-        if (
-            $route['authGuard'] &&
-            !$this->isAuthorized(...$this->getAuthGuardInstance($route['authGuard']))
-        ) {
-            return $this->quickResponse('Unauthorized', 401, $this->request);
+        $authorization = $route['authorization'] ?? [];
+        $allowAnonymous = (bool) ($authorization['allowAnonymous'] ?? false);
+
+        if (!$allowAnonymous) {
+            $authenticatedRequest = $this->authenticateRequest($route['authGuard'] ?? [], $request);
+            if ($authenticatedRequest === null) {
+                return $this->quickResponse('Unauthorized', 401, $request);
+            }
+
+            $request = $authenticatedRequest;
+            $this->request = $request;
+
+            if ($this->hasAuthorizationRequirements($authorization)) {
+                $principal = Principal::fromRequest($request);
+                if ($principal === null) {
+                    return $this->quickResponse('Unauthorized', 401, $request);
+                }
+
+                if (!$this->meetsAuthorizationRequirements($authorization, $principal, $request, $route)) {
+                    return $this->quickResponse('Forbidden', 403, $request);
+                }
+            }
         }
         //     check constructor for DI later
         try {
@@ -355,37 +375,162 @@ class RouterModule implements RouteModuleInterface
     }
 
     /**
-     * @param $authorization
-     * @return array
-     * @throws DependencyException|NotFoundException
+     * Run modern authenticators and legacy boolean guards in their declared order.
+     *
+     * A modern authenticator contributes the Principal used by role, permission,
+     * and policy requirements. Returning null means authentication failed.
      */
-    private function getAuthGuardInstance($authorization): array
+    private function authenticateRequest(
+        array $guards,
+        ServerRequestInterface $request
+    ): ?ServerRequestInterface
     {
-        $routeAuthGuards = [];
-        foreach ($authorization as $authGaurd) {
-            if (!isset($this->diServices[$authGaurd])) {
-                try {
-                    $this->diServices[$authGaurd] = $this->container->get($authGaurd);
-                } catch (DependencyException $e) {
-                    throw new DependencyException('Service DI Error' . $e->getMessage());
-                } catch (NotFoundException $e) {
-                    throw new NotFoundException('Service ' . $authGaurd . ' Error Not Found' . $e->getMessage());
+        $request = $this->attachPrincipalFromValidatedAttributes($request);
+
+        foreach ($guards as $guardReference) {
+            $guard = $this->resolveSecurityService($guardReference, 'authentication guard');
+
+            if ($guard instanceof AuthenticationGuardInterface) {
+                $result = $guard->authenticate($request);
+                if (!$result->authenticated || $result->principal === null) {
+                    return null;
                 }
+
+                $currentPrincipal = Principal::fromRequest($request);
+                if ($currentPrincipal !== null
+                    && ($currentPrincipal->subject !== $result->principal->subject
+                        || $currentPrincipal->credentialType !== $result->principal->credentialType)) {
+                    // Multiple authenticators are cumulative (AND). They must
+                    // agree on who/what is calling rather than silently letting
+                    // the last guard replace the first guard's identity.
+                    return null;
+                }
+
+                $request = $request->withAttribute(Principal::REQUEST_ATTRIBUTE, $result->principal);
+                continue;
             }
-            $routeAuthGuards[] = $this->diServices[$authGaurd];
+
+            if ($guard instanceof IsAuthorizeInterface) {
+                if (!$guard->isAuthorized($request)) {
+                    return null;
+                }
+                continue;
+            }
+
+            throw new \LogicException(
+                'Authentication guard ' . $guard::class . ' must implement '
+                . AuthenticationGuardInterface::class . ' or ' . IsAuthorizeInterface::class
+            );
         }
-        return $routeAuthGuards;
+
+        return $request;
     }
 
-    private function isAuthorized(IsAuthorizeInterface ...$auhguard): bool
-    {
-        $allow = true;
-        foreach ($auhguard as $auth) {
-            if (!$auth->isAuthorized($this->request)) {
-                $allow = false;
-                break;
+    /**
+     * Compatibility bridge for authentication middleware that already validated
+     * a token/session and attached `claims` or `user` to the request.
+     */
+    private function attachPrincipalFromValidatedAttributes(
+        ServerRequestInterface $request
+    ): ServerRequestInterface {
+        if (Principal::fromRequest($request) !== null) {
+            return $request;
+        }
+
+        foreach (['claims', 'user'] as $attribute) {
+            $claims = $request->getAttribute($attribute);
+            if (!is_array($claims) && !is_object($claims)) {
+                continue;
+            }
+
+            $principal = Principal::fromClaims($claims);
+            if ($principal !== null) {
+                return $request->withAttribute(Principal::REQUEST_ATTRIBUTE, $principal);
             }
         }
-        return $allow;
+
+        return $request;
+    }
+
+    private function hasAuthorizationRequirements(array $authorization): bool
+    {
+        return ($authorization['requiredPermissions'] ?? []) !== []
+            || ($authorization['anyPermissionGroups'] ?? []) !== []
+            || ($authorization['requiredRoles'] ?? []) !== []
+            || ($authorization['anyRoleGroups'] ?? []) !== []
+            || ($authorization['policies'] ?? []) !== [];
+    }
+
+    private function meetsAuthorizationRequirements(
+        array $authorization,
+        Principal $principal,
+        ServerRequestInterface $request,
+        array $route
+    ): bool {
+        foreach ($authorization['requiredPermissions'] ?? [] as $permission) {
+            if (!$principal->hasPermission($permission)) {
+                return false;
+            }
+        }
+
+        foreach ($authorization['anyPermissionGroups'] ?? [] as $permissions) {
+            if (!$principal->hasAnyPermission($permissions)) {
+                return false;
+            }
+        }
+
+        foreach ($authorization['requiredRoles'] ?? [] as $role) {
+            if (!$principal->hasRole($role)) {
+                return false;
+            }
+        }
+
+        foreach ($authorization['anyRoleGroups'] ?? [] as $roles) {
+            if (!$principal->hasAnyRole($roles)) {
+                return false;
+            }
+        }
+
+        $context = new AuthorizationContext(
+            principal: $principal,
+            request: $request,
+            route: $route,
+            routeParameters: get_object_vars($this->defaults)
+        );
+
+        foreach ($authorization['policies'] ?? [] as $policyReference) {
+            $policy = $this->resolveSecurityService($policyReference, 'authorization policy');
+            if (!$policy instanceof AuthorizationPolicyInterface) {
+                throw new \LogicException(
+                    'Authorization policy ' . $policy::class . ' must implement '
+                    . AuthorizationPolicyInterface::class
+                );
+            }
+
+            if (!$policy->isAuthorized($context)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Security services are resolved for each request. The container preserves
+     * worker singletons and Spatial's ScopedContainer preserves request scope.
+     */
+    private function resolveSecurityService(object|string $reference, string $kind): object
+    {
+        if (is_object($reference)) {
+            return $reference;
+        }
+
+        try {
+            return $this->container->get($reference);
+        } catch (DependencyException $e) {
+            throw new DependencyException(ucfirst($kind) . ' DI error: ' . $e->getMessage());
+        } catch (NotFoundException $e) {
+            throw new NotFoundException(ucfirst($kind) . " '{$reference}' was not found: " . $e->getMessage());
+        }
     }
 }

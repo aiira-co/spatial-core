@@ -5,15 +5,16 @@ namespace Spatial\Router\Interfaces;
 use Psr\Http\Message\ServerRequestInterface;
 
 /**
- * Interfaces to AuthGuard-ing
+ * Legacy boolean authentication/guard contract.
+ *
+ * New authentication services should implement
+ * Spatial\Core\Security\AuthenticationGuardInterface so downstream
+ * authorization receives a normalized Principal.
  */
 interface IsAuthorizeInterface
 {
     /**
-     * This method is a must to authenticate
-     *
      * @param ServerRequestInterface $request
-     * @return boolean
      */
     public function isAuthorized(ServerRequestInterface $request): bool;
 }
