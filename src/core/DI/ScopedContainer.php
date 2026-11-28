@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Spatial\Core\DI;
 
+use ArrayObject;
 use DI\Container;
 use DI\DependencyException;
 use DI\NotFoundException;
@@ -17,6 +18,15 @@ use OpenSwoole\Coroutine\Channel;
  * Request-scoped providers are created with make() and cached only for the
  * current request (beginRequest / endRequest), which is required under Swoole.
  *
+ * Each request keeps its own scope. Under OpenSwoole, concurrent requests in a worker are
+ * separate coroutines, so the scope lives in the context of the coroutine that called
+ * beginRequest(). A coroutine started inside a request (go()) uses the scope of the nearest
+ * ancestor that has one, found through Coroutine::getPcid(). The chain stops at an ancestor
+ * that has already exited, so a coroutine that outlives its request, or whose parent has
+ * exited, gets fresh instances, never another request's. Outside coroutines (CLI, boot,
+ * non-coroutine servers) there is a single process-wide scope, which coroutines that have no
+ * request of their own also use.
+ *
  * Resolution is serialised per worker. PHP-DI tracks the entries it is resolving in one
  * container-wide list, so when a constructor or factory yields (any hooked file or network
  * call under OpenSwoole's HOOK_ALL), a second coroutine resolving the same class would hit
@@ -26,6 +36,9 @@ use OpenSwoole\Coroutine\Channel;
  */
 final class ScopedContainer extends Container
 {
+    /** Prefix of the coroutine-context key holding this container's request scope. */
+    private const SCOPE_KEY = 'spatial.di.request-scope.';
+
     /** A one-slot channel used as the worker's resolution lock (created on first use in a coroutine). */
     private ?Channel $resolving = null;
 
@@ -35,10 +48,11 @@ final class ScopedContainer extends Container
     /** @var array<string, true> */
     private array $requestScoped = [];
 
-    /** @var array<string, mixed> */
-    private array $requestInstances = [];
-
-    private bool $inRequest = false;
+    /**
+     * The request scope used outside coroutines, or null when no request is open there.
+     * @var ArrayObject<string, mixed>|null
+     */
+    private ?ArrayObject $processScope = null;
 
     public function markRequestScoped(string $id): void
     {
@@ -50,16 +64,26 @@ final class ScopedContainer extends Container
         return isset($this->requestScoped[$id]);
     }
 
+    /** Opens a fresh request scope for the current coroutine (or the process, outside coroutines). */
     public function beginRequest(): void
     {
-        $this->inRequest = true;
-        $this->requestInstances = [];
+        $context = self::currentCoroutineContext();
+        if ($context === null) {
+            $this->processScope = new ArrayObject();
+            return;
+        }
+        $context[$this->scopeKey()] = new ArrayObject();
     }
 
+    /** Closes the current coroutine's request scope (or the process scope, outside coroutines). */
     public function endRequest(): void
     {
-        $this->requestInstances = [];
-        $this->inRequest = false;
+        $context = self::currentCoroutineContext();
+        if ($context === null) {
+            $this->processScope = null;
+            return;
+        }
+        unset($context[$this->scopeKey()]);
     }
 
     public function get(string $id): mixed
@@ -71,12 +95,17 @@ final class ScopedContainer extends Container
             return $this->exclusive(fn (): mixed => parent::get($id));
         }
 
-        if (! $this->inRequest) {
-            // Boot / CLI: do not cache on the singleton map.
+        $scope = $this->requestScope();
+        if ($scope === null) {
+            // Boot / CLI, or a coroutine outside any request: do not cache.
             return $this->make($id);
         }
+        if (isset($scope[$id])) {
+            return $scope[$id];
+        }
 
-        return $this->requestInstances[$id] ??= $this->make($id);
+        // Check again under the lock so a request and its child coroutines share one instance.
+        return $this->exclusive(fn (): mixed => $scope[$id] ??= parent::make($id));
     }
 
     /**
@@ -86,6 +115,43 @@ final class ScopedContainer extends Container
     public function make(string $name, array $parameters = []): mixed
     {
         return $this->exclusive(fn (): mixed => parent::make($name, $parameters));
+    }
+
+    /**
+     * The request scope for the current coroutine: its own, else the nearest live ancestor's,
+     * else the process scope.
+     *
+     * @return ArrayObject<string, mixed>|null
+     */
+    private function requestScope(): ?ArrayObject
+    {
+        if (class_exists(Coroutine::class, false)) {
+            $key = $this->scopeKey();
+            // getPcid() is -1 for a top-level coroutine and false once that coroutine has exited.
+            for ($cid = Coroutine::getCid(); is_int($cid) && $cid > 0; $cid = Coroutine::getPcid($cid)) {
+                $scope = Coroutine::getContext($cid)[$key] ?? null;
+                if ($scope instanceof ArrayObject) {
+                    return $scope;
+                }
+            }
+        }
+
+        return $this->processScope;
+    }
+
+    private function scopeKey(): string
+    {
+        return self::SCOPE_KEY . spl_object_id($this);
+    }
+
+    /** The current coroutine's context, or null outside a coroutine. */
+    private static function currentCoroutineContext(): ?ArrayObject
+    {
+        if (! class_exists(Coroutine::class, false) || Coroutine::getCid() < 0) {
+            return null;
+        }
+
+        return Coroutine::getContext();
     }
 
     /**
