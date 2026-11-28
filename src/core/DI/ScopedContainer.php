@@ -7,6 +7,8 @@ namespace Spatial\Core\DI;
 use DI\Container;
 use DI\DependencyException;
 use DI\NotFoundException;
+use OpenSwoole\Coroutine;
+use OpenSwoole\Coroutine\Channel;
 
 /**
  * PHP-DI container that honours #[Injectable('request')] (and 'any').
@@ -14,9 +16,22 @@ use DI\NotFoundException;
  * Root/platform providers stay worker singletons via parent::get().
  * Request-scoped providers are created with make() and cached only for the
  * current request (beginRequest / endRequest), which is required under Swoole.
+ *
+ * Resolution is serialised per worker. PHP-DI tracks the entries it is resolving in one
+ * container-wide list, so when a constructor or factory yields (any hooked file or network
+ * call under OpenSwoole's HOOK_ALL), a second coroutine resolving the same class would hit
+ * that list and fail with a false "Circular dependency detected" error. Already-resolved
+ * singletons skip the lock, and nested resolution in the owning coroutine passes through.
+ * A constructor must not wait on a child coroutine that resolves from this container.
  */
 final class ScopedContainer extends Container
 {
+    /** A one-slot channel used as the worker's resolution lock (created on first use in a coroutine). */
+    private ?Channel $resolving = null;
+
+    /** The coroutine holding the resolution lock, or -1. */
+    private int $resolvingCoroutine = -1;
+
     /** @var array<string, true> */
     private array $requestScoped = [];
 
@@ -50,7 +65,10 @@ final class ScopedContainer extends Container
     public function get(string $id): mixed
     {
         if (! isset($this->requestScoped[$id])) {
-            return parent::get($id);
+            if (array_key_exists($id, $this->resolvedEntries)) {
+                return $this->resolvedEntries[$id];
+            }
+            return $this->exclusive(fn (): mixed => parent::get($id));
         }
 
         if (! $this->inRequest) {
@@ -67,6 +85,28 @@ final class ScopedContainer extends Container
      */
     public function make(string $name, array $parameters = []): mixed
     {
-        return parent::make($name, $parameters);
+        return $this->exclusive(fn (): mixed => parent::make($name, $parameters));
+    }
+
+    /**
+     * Runs one resolution at a time per worker. Outside a coroutine (boot, CLI) and for nested
+     * resolution inside the coroutine that holds the lock, it runs directly.
+     */
+    private function exclusive(callable $resolve): mixed
+    {
+        $coroutine = class_exists(Coroutine::class, false) ? Coroutine::getCid() : -1;
+        if ($coroutine < 0 || $this->resolvingCoroutine === $coroutine) {
+            return $resolve();
+        }
+
+        $this->resolving ??= new Channel(1);
+        $this->resolving->push(true);
+        $this->resolvingCoroutine = $coroutine;
+        try {
+            return $resolve();
+        } finally {
+            $this->resolvingCoroutine = -1;
+            $this->resolving->pop();
+        }
     }
 }
